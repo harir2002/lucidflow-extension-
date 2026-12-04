@@ -25,267 +25,341 @@ if (!window.hasLucidFlowInjected) {
 }
 
 function showCropPreview(screenshot, pageUrl) {
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    const pixelRatio = window.devicePixelRatio || 1;
     const overlay = document.createElement('div');
     Object.assign(overlay.style, {
         position: 'fixed',
         inset: '0',
         zIndex: '2147483646',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: '16px',
-        boxSizing: 'border-box',
-        backgroundColor: 'rgba(0, 0, 0, 0.72)',
-        fontFamily: 'Arial, sans-serif'
+        overflow: 'hidden',
+        cursor: 'crosshair',
+        touchAction: 'none',
+        userSelect: 'none'
     });
-    overlay.tabIndex = -1;
     overlay.setAttribute('role', 'dialog');
-    overlay.setAttribute('aria-modal', 'true');
-    overlay.setAttribute('aria-label', 'Screenshot crop preview');
-
-    const panel = document.createElement('div');
-    Object.assign(panel.style, {
-        position: 'relative',
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        gap: '12px',
-        maxWidth: '96vw',
-        maxHeight: '96vh',
-        padding: '20px',
-        boxSizing: 'border-box',
-        overflow: 'auto',
-        borderRadius: '10px',
-        backgroundColor: '#fff',
-        color: '#222',
-        boxShadow: '0 8px 32px rgba(0, 0, 0, 0.4)'
-    });
-    overlay.appendChild(panel);
-
-    const heading = document.createElement('h2');
-    heading.textContent = 'Crop screenshot';
-    Object.assign(heading.style, { margin: '0', fontSize: '20px' });
-    panel.appendChild(heading);
-
-    const instruction = document.createElement('p');
-    instruction.textContent = 'Drag over the preview to select an area, then choose Crop & Continue. Close or use the full screenshot to skip cropping.';
-    Object.assign(instruction.style, {
-        maxWidth: '720px',
-        margin: '0',
-        textAlign: 'center',
-        fontSize: '14px',
-        lineHeight: '1.4'
-    });
-    panel.appendChild(instruction);
-
-    const closeButton = document.createElement('button');
-    closeButton.type = 'button';
-    closeButton.textContent = '\u00d7';
-    closeButton.setAttribute('aria-label', 'Skip crop and use the full screenshot');
-    closeButton.title = 'Skip crop and use the full screenshot';
-    Object.assign(closeButton.style, {
-        position: 'absolute',
-        top: '8px',
-        right: '10px',
-        width: '34px',
-        height: '34px',
-        padding: '0',
-        border: '0',
-        borderRadius: '50%',
-        backgroundColor: '#f1f3f5',
-        color: '#333',
-        fontSize: '26px',
-        lineHeight: '30px',
-        cursor: 'pointer'
-    });
-    panel.appendChild(closeButton);
+    overlay.setAttribute('aria-label', 'Select a screenshot area');
 
     const canvas = document.createElement('canvas');
-    canvas.width = screenshot.naturalWidth;
-    canvas.height = screenshot.naturalHeight;
-    const scale = Math.min(
-        (window.innerWidth * 0.88) / canvas.width,
-        (window.innerHeight * 0.68) / canvas.height,
-        1
-    );
-    canvas.style.width = `${Math.round(canvas.width * scale)}px`;
-    canvas.style.height = `${Math.round(canvas.height * scale)}px`;
-    canvas.style.maxWidth = '88vw';
-    canvas.style.maxHeight = '68vh';
-    canvas.style.objectFit = 'contain';
-    canvas.style.border = '1px solid #bbb';
-    canvas.style.cursor = 'crosshair';
-    canvas.style.touchAction = 'none';
-    canvas.setAttribute('aria-label', 'Screenshot preview. Drag to select a crop area.');
-    panel.appendChild(canvas);
+    canvas.width = Math.round(viewportWidth * pixelRatio);
+    canvas.height = Math.round(viewportHeight * pixelRatio);
+    Object.assign(canvas.style, {
+        display: 'block',
+        width: '100vw',
+        height: '100vh',
+        cursor: 'crosshair',
+        touchAction: 'none'
+    });
+    overlay.appendChild(canvas);
 
-    const controls = document.createElement('div');
-    Object.assign(controls.style, {
+    const toolbar = document.createElement('div');
+    Object.assign(toolbar.style, {
+        position: 'fixed',
+        top: '18px',
+        left: '50%',
+        transform: 'translateX(-50%)',
         display: 'flex',
-        justifyContent: 'center',
-        flexWrap: 'wrap',
-        gap: '10px'
+        alignItems: 'center',
+        gap: '12px',
+        padding: '10px 14px',
+        borderRadius: '8px',
+        background: '#202124',
+        color: '#fff',
+        font: '14px Arial, sans-serif',
+        boxShadow: '0 4px 16px rgba(0,0,0,.35)',
+        whiteSpace: 'nowrap',
+        pointerEvents: 'auto',
+        cursor: 'default'
     });
-    panel.appendChild(controls);
-
-    const fullScreenshotButton = document.createElement('button');
-    fullScreenshotButton.type = 'button';
-    fullScreenshotButton.textContent = 'Use full screenshot';
-    Object.assign(fullScreenshotButton.style, {
-        padding: '9px 14px',
-        border: '1px solid #aaa',
-        borderRadius: '5px',
-        backgroundColor: '#fff',
-        color: '#222',
-        cursor: 'pointer'
-    });
-    controls.appendChild(fullScreenshotButton);
+    const instruction = document.createElement('span');
+    instruction.textContent = 'Drag on the screenshot to select an area - Esc cancels';
+    toolbar.appendChild(instruction);
 
     const cropButton = document.createElement('button');
     cropButton.type = 'button';
-    cropButton.textContent = 'Crop & Continue';
+    cropButton.textContent = 'Use selection';
     cropButton.disabled = true;
     Object.assign(cropButton.style, {
-        padding: '9px 14px',
+        padding: '7px 10px',
         border: '0',
         borderRadius: '5px',
-        backgroundColor: '#0056b3',
+        background: '#ff3b30',
         color: '#fff',
-        cursor: 'pointer',
-        opacity: '0.55'
+        cursor: 'pointer'
     });
-    controls.appendChild(cropButton);
+    toolbar.appendChild(cropButton);
+
+    const fullButton = document.createElement('button');
+    fullButton.type = 'button';
+    fullButton.textContent = 'Use full screenshot';
+    Object.assign(fullButton.style, {
+        padding: '7px 10px',
+        border: '0',
+        borderRadius: '5px',
+        background: '#fff',
+        color: '#202124',
+        cursor: 'pointer'
+    });
+    toolbar.appendChild(fullButton);
+    overlay.appendChild(toolbar);
 
     const context = canvas.getContext('2d');
-    if (!context) throw new Error('Could not create the screenshot crop preview.');
+    if (!context) throw new Error('Could not create the screenshot selection overlay.');
+    context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+
+    let startPoint = null;
+    let selection = null;
+    let pointerPoint = null;
     let isDrawing = false;
-    let startPoint;
-    let currentPoint;
-    let selection;
+    let dragMode = null;
+    let originalSelection = null;
+    let finished = false;
 
-    const fullImageCanvas = document.createElement('canvas');
-    fullImageCanvas.width = screenshot.naturalWidth;
-    fullImageCanvas.height = screenshot.naturalHeight;
-    const fullImageContext = fullImageCanvas.getContext('2d');
-    if (!fullImageContext) throw new Error('Could not prepare the screenshot preview.');
-    fullImageContext.drawImage(screenshot, 0, 0);
-    const fullScreenshot = fullImageCanvas.toDataURL('image/jpeg', 0.8);
-
-    const drawPreview = () => {
-        context.clearRect(0, 0, canvas.width, canvas.height);
-        context.drawImage(screenshot, 0, 0);
-        if (!selection) return;
-
-        context.fillStyle = 'rgba(0, 0, 0, 0.45)';
-        context.fillRect(0, 0, canvas.width, canvas.height);
-        context.drawImage(
-            screenshot,
-            selection.x, selection.y, selection.width, selection.height,
-            selection.x, selection.y, selection.width, selection.height
-        );
-        context.strokeStyle = '#ff2d55';
-        context.lineWidth = Math.max(2, canvas.width / Math.max(1, window.innerWidth) * 2);
-        context.strokeRect(selection.x, selection.y, selection.width, selection.height);
-    };
-
-    const getCanvasPoint = (event) => {
-        const bounds = canvas.getBoundingClientRect();
-        return {
-            x: Math.max(0, Math.min(
-                canvas.width,
-                (event.clientX - bounds.left) * canvas.width / bounds.width
-            )),
-            y: Math.max(0, Math.min(
-                canvas.height,
-                (event.clientY - bounds.top) * canvas.height / bounds.height
-            ))
-        };
-    };
-
-    const skipCrop = () => {
-        overlay.remove();
-        showFormOverlay(fullScreenshot, pageUrl);
-    };
-
-    closeButton.addEventListener('click', skipCrop);
-    fullScreenshotButton.addEventListener('click', skipCrop);
-    overlay.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') skipCrop();
-    });
-    canvas.addEventListener('contextmenu', (event) => event.preventDefault());
-    canvas.addEventListener('pointerdown', (event) => {
-        if (event.button !== 0) return;
-        event.preventDefault();
-        isDrawing = true;
-        canvas.setPointerCapture(event.pointerId);
-        startPoint = getCanvasPoint(event);
-        currentPoint = startPoint;
-        selection = null;
-        cropButton.disabled = true;
-        cropButton.style.opacity = '0.55';
-        drawPreview();
-    });
-    canvas.addEventListener('pointermove', (event) => {
-        if (!isDrawing) return;
-        currentPoint = getCanvasPoint(event);
-        const left = Math.min(startPoint.x, currentPoint.x);
-        const top = Math.min(startPoint.y, currentPoint.y);
-        selection = {
-            x: Math.floor(left),
-            y: Math.floor(top),
-            width: Math.ceil(Math.abs(currentPoint.x - startPoint.x)),
-            height: Math.ceil(Math.abs(currentPoint.y - startPoint.y))
-        };
-        drawPreview();
-    });
-    canvas.addEventListener('pointerup', (event) => {
-        if (!isDrawing || event.button !== 0) return;
-        isDrawing = false;
-        currentPoint = getCanvasPoint(event);
-        const left = Math.min(startPoint.x, currentPoint.x);
-        const top = Math.min(startPoint.y, currentPoint.y);
-        selection = {
-            x: Math.floor(left),
-            y: Math.floor(top),
-            width: Math.ceil(Math.abs(currentPoint.x - startPoint.x)),
-            height: Math.ceil(Math.abs(currentPoint.y - startPoint.y))
-        };
-        if (selection.width < 2 || selection.height < 2) {
-            selection = null;
+    const drawOverlay = () => {
+        context.clearRect(0, 0, viewportWidth, viewportHeight);
+        context.drawImage(screenshot, 0, 0, viewportWidth, viewportHeight);
+        context.fillStyle = 'rgba(0, 0, 0, 0.48)';
+        context.fillRect(0, 0, viewportWidth, viewportHeight);
+        if (selection) {
+            context.save();
+            context.beginPath();
+            context.rect(selection.x, selection.y, selection.width, selection.height);
+            context.clip();
+            context.drawImage(screenshot, 0, 0, viewportWidth, viewportHeight);
+            context.restore();
+            context.strokeStyle = '#1683ff';
+            context.lineWidth = 2;
+            context.strokeRect(selection.x, selection.y, selection.width, selection.height);
+            for (const handle of getSelectionHandles(selection)) {
+                context.fillStyle = '#fff';
+                context.fillRect(handle.x - 4, handle.y - 4, 8, 8);
+                context.strokeStyle = '#1683ff';
+                context.lineWidth = 1.5;
+                context.strokeRect(handle.x - 4, handle.y - 4, 8, 8);
+            }
         }
-        cropButton.disabled = !selection;
-        cropButton.style.opacity = selection ? '1' : '0.55';
-        drawPreview();
+        if (pointerPoint && !isDrawing && !selection) {
+            context.beginPath();
+            context.moveTo(pointerPoint.x - 16, pointerPoint.y);
+            context.lineTo(pointerPoint.x + 16, pointerPoint.y);
+            context.moveTo(pointerPoint.x, pointerPoint.y - 16);
+            context.lineTo(pointerPoint.x, pointerPoint.y + 16);
+            context.strokeStyle = '#fff';
+            context.lineWidth = 4;
+            context.stroke();
+            context.beginPath();
+            context.moveTo(pointerPoint.x - 16, pointerPoint.y);
+            context.lineTo(pointerPoint.x + 16, pointerPoint.y);
+            context.moveTo(pointerPoint.x, pointerPoint.y - 16);
+            context.lineTo(pointerPoint.x, pointerPoint.y + 16);
+            context.strokeStyle = '#ff2d2d';
+            context.lineWidth = 2;
+            context.stroke();
+            context.beginPath();
+            context.arc(pointerPoint.x, pointerPoint.y, 3, 0, Math.PI * 2);
+            context.fillStyle = '#ff2d2d';
+            context.fill();
+        }
+    };
+
+    const getPoint = event => ({
+        x: Math.max(0, Math.min(viewportWidth, event.clientX)),
+        y: Math.max(0, Math.min(viewportHeight, event.clientY))
     });
-    canvas.addEventListener('pointercancel', () => {
-        isDrawing = false;
-        selection = null;
-        cropButton.disabled = true;
-        cropButton.style.opacity = '0.55';
-        drawPreview();
-    });
-    cropButton.addEventListener('click', () => {
-        if (!selection) return;
+
+    const getSelectionHandles = rect => {
+        const right = rect.x + rect.width;
+        const bottom = rect.y + rect.height;
+        const middleX = rect.x + rect.width / 2;
+        const middleY = rect.y + rect.height / 2;
+        return [
+            { name: 'nw', x: rect.x, y: rect.y },
+            { name: 'n', x: middleX, y: rect.y },
+            { name: 'ne', x: right, y: rect.y },
+            { name: 'e', x: right, y: middleY },
+            { name: 'se', x: right, y: bottom },
+            { name: 's', x: middleX, y: bottom },
+            { name: 'sw', x: rect.x, y: bottom },
+            { name: 'w', x: rect.x, y: middleY }
+        ];
+    };
+
+    const getHandleAt = point => selection && getSelectionHandles(selection).find(handle => (
+        Math.abs(point.x - handle.x) <= 10 && Math.abs(point.y - handle.y) <= 10
+    ));
+
+    const isInsideSelection = point => selection &&
+        point.x >= selection.x &&
+        point.x <= selection.x + selection.width &&
+        point.y >= selection.y &&
+        point.y <= selection.y + selection.height;
+
+    const getSelectionCursor = point => {
+        const handle = getHandleAt(point);
+        if (handle) {
+            if (handle.name === 'nw' || handle.name === 'se') return 'nwse-resize';
+            if (handle.name === 'ne' || handle.name === 'sw') return 'nesw-resize';
+            if (handle.name === 'n' || handle.name === 's') return 'ns-resize';
+            return 'ew-resize';
+        }
+        return isInsideSelection(point) ? 'move' : 'crosshair';
+    };
+
+    const updateSelection = point => {
+        if (dragMode === 'new') {
+            selection = {
+                x: Math.min(startPoint.x, point.x),
+                y: Math.min(startPoint.y, point.y),
+                width: Math.abs(point.x - startPoint.x),
+                height: Math.abs(point.y - startPoint.y)
+            };
+        } else if (dragMode === 'move') {
+            selection = {
+                ...originalSelection,
+                x: Math.max(0, Math.min(
+                    viewportWidth - originalSelection.width,
+                    originalSelection.x + point.x - startPoint.x
+                )),
+                y: Math.max(0, Math.min(
+                    viewportHeight - originalSelection.height,
+                    originalSelection.y + point.y - startPoint.y
+                ))
+            };
+        } else if (dragMode) {
+            let left = originalSelection.x;
+            let top = originalSelection.y;
+            let right = originalSelection.x + originalSelection.width;
+            let bottom = originalSelection.y + originalSelection.height;
+            if (dragMode.includes('w')) left = Math.max(0, Math.min(point.x, right - 8));
+            if (dragMode.includes('e')) right = Math.min(viewportWidth, Math.max(point.x, left + 8));
+            if (dragMode.includes('n')) top = Math.max(0, Math.min(point.y, bottom - 8));
+            if (dragMode.includes('s')) bottom = Math.min(viewportHeight, Math.max(point.y, top + 8));
+            selection = { x: left, y: top, width: right - left, height: bottom - top };
+        }
+        drawOverlay();
+    };
+
+    const getSelectedImage = () => {
+        if (!selection) return null;
+        const scaleX = screenshot.naturalWidth / viewportWidth;
+        const scaleY = screenshot.naturalHeight / viewportHeight;
+        const sourceX = Math.floor(selection.x * scaleX);
+        const sourceY = Math.floor(selection.y * scaleY);
+        const sourceWidth = Math.min(screenshot.naturalWidth - sourceX, Math.ceil(selection.width * scaleX));
+        const sourceHeight = Math.min(screenshot.naturalHeight - sourceY, Math.ceil(selection.height * scaleY));
         const cropCanvas = document.createElement('canvas');
-        cropCanvas.width = selection.width;
-        cropCanvas.height = selection.height;
+        cropCanvas.width = sourceWidth;
+        cropCanvas.height = sourceHeight;
         const cropContext = cropCanvas.getContext('2d');
         if (!cropContext) throw new Error('Could not create the selected screenshot crop.');
         cropContext.drawImage(
             screenshot,
-            selection.x, selection.y, selection.width, selection.height,
-            0, 0, selection.width, selection.height
+            sourceX, sourceY, sourceWidth, sourceHeight,
+            0, 0, sourceWidth, sourceHeight
         );
-        const croppedImage = cropCanvas.toDataURL('image/jpeg', 0.8);
+        return cropCanvas.toDataURL('image/jpeg', 0.8);
+    };
+
+    const finish = imageData => {
+        if (finished) return;
+        finished = true;
+        window.removeEventListener('keydown', onKeyDown, true);
+        window.removeEventListener('resize', onResize);
         overlay.remove();
-        showFormOverlay(croppedImage, pageUrl);
+        if (imageData) showFormOverlay(imageData, pageUrl);
+        else window.hasLucidFlowInjected = false;
+    };
+
+    const onKeyDown = event => {
+        if (event.key === 'Escape') finish(null);
+    };
+    const onResize = () => finish(null);
+
+    canvas.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || finished) return;
+        event.preventDefault();
+        isDrawing = true;
+        startPoint = getPoint(event);
+        pointerPoint = startPoint;
+        originalSelection = selection ? { ...selection } : null;
+        const handle = getHandleAt(startPoint);
+        if (handle) {
+            dragMode = handle.name;
+        } else if (isInsideSelection(startPoint)) {
+            dragMode = 'move';
+        } else {
+            dragMode = 'new';
+            selection = { x: startPoint.x, y: startPoint.y, width: 0, height: 0 };
+        }
+        cropButton.disabled = true;
+        instruction.textContent = dragMode === 'new'
+            ? 'Release to finish the selection'
+            : 'Drag to adjust the selection';
+        canvas.setPointerCapture(event.pointerId);
+        updateSelection(startPoint);
     });
-
-    drawPreview();
+    canvas.addEventListener('pointermove', event => {
+        pointerPoint = getPoint(event);
+        canvas.style.cursor = getSelectionCursor(pointerPoint);
+        if (isDrawing) {
+            updateSelection(pointerPoint);
+        } else {
+            drawOverlay();
+        }
+    });
+    canvas.addEventListener('pointerup', event => {
+        if (!isDrawing || event.button !== 0) return;
+        isDrawing = false;
+        updateSelection(getPoint(event));
+        dragMode = null;
+        if (selection.width < 3 || selection.height < 3) {
+            selection = originalSelection;
+            cropButton.disabled = !selection;
+            pointerPoint = getPoint(event);
+            instruction.textContent = selection
+                ? 'Selection ready - adjust handles, move it, or use it'
+                : 'Drag on the screenshot to select an area - Esc cancels';
+            drawOverlay();
+            return;
+        }
+        pointerPoint = null;
+        cropButton.disabled = false;
+        instruction.textContent = 'Drag handles to resize, drag inside to move, or use selection';
+        canvas.style.cursor = getSelectionCursor(getPoint(event));
+        drawOverlay();
+    });
+    canvas.addEventListener('pointercancel', () => {
+        isDrawing = false;
+        dragMode = null;
+        selection = originalSelection;
+        cropButton.disabled = !selection;
+        instruction.textContent = selection
+            ? 'Selection ready - adjust handles, move it, or use it'
+            : 'Drag on the screenshot to select an area - Esc cancels';
+        drawOverlay();
+    });
+    canvas.addEventListener('contextmenu', event => event.preventDefault());
+    cropButton.addEventListener('click', () => {
+        const croppedImage = getSelectedImage();
+        if (croppedImage) finish(croppedImage);
+    });
+    fullButton.addEventListener('click', () => {
+        const fullCanvas = document.createElement('canvas');
+        fullCanvas.width = screenshot.naturalWidth;
+        fullCanvas.height = screenshot.naturalHeight;
+        const fullContext = fullCanvas.getContext('2d');
+        if (!fullContext) throw new Error('Could not prepare the full screenshot.');
+        fullContext.drawImage(screenshot, 0, 0);
+        finish(fullCanvas.toDataURL('image/jpeg', 0.8));
+    });
+    cropButton.addEventListener('pointerdown', event => event.stopPropagation());
+    fullButton.addEventListener('pointerdown', event => event.stopPropagation());
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('resize', onResize);
     document.body.appendChild(overlay);
-    overlay.focus();
+    drawOverlay();
 }
-
 function showFormOverlay(imageData, pageUrl) {
     const style = document.createElement('style');
     style.textContent = `
@@ -399,7 +473,7 @@ function showFormOverlay(imageData, pageUrl) {
                         <p class="lf-help">Keep it factual and specific; avoid assumptions about intent.</p>
                     </div>
                 </div>
-                <button id="lf-saveBtn" class="lf-save" type="submit" disabled>Save to Odoo</button>
+                <button id="lf-saveBtn" class="lf-save" type="submit" disabled>Save finding</button>
                 <p id="lf-status" class="lf-status" role="status" aria-live="polite"></p>
             </form>
         </section>
@@ -432,7 +506,7 @@ function showFormOverlay(imageData, pageUrl) {
         if (event.key === 'Escape') closeModal();
     });
 
-    fetch('https://extension-j3zx.onrender.com/next-finding-id', { cache: 'no-store' })
+    fetch('http://localhost:5000/next-finding-id', { cache: 'no-store' })
         .then(async (response) => {
             const data = await response.json();
             if (!response.ok) throw new Error(data.error || 'Could not get the next Finding ID.');
@@ -472,12 +546,12 @@ function showFormOverlay(imageData, pageUrl) {
             return;
         }
 
-        statusEl.textContent = "Saving to Odoo...";
+        statusEl.textContent = "Saving to Google Sheets and Odoo Knowledge...";
         statusEl.style.color = "blue";
         saveButton.disabled = true;
 
         try {
-            const response = await fetch('https://extension-j3zx.onrender.com/save-finding', {
+            const response = await fetch('http://localhost:5000/save-finding', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -495,7 +569,7 @@ function showFormOverlay(imageData, pageUrl) {
             if (!response.ok || !data.success) throw new Error(data.error || 'Could not save this finding.');
             findingIdEl.value = data.findingId;
             screenshotFilenameEl.value = data.screenshotFilename;
-            statusEl.textContent = `✅ Saved ${data.findingId} to Knowledge and spreadsheet row ${data.row}.`;
+            statusEl.textContent = `✅ Saved ${data.findingId} to Google Sheets row ${data.row} and Odoo Knowledge.`;
             statusEl.style.color = 'green';
             setTimeout(closeModal, 4000);
         } catch (err) {

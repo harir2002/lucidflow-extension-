@@ -3,21 +3,31 @@ const express = require('express');
 const cors = require('cors');
 const axios = require('axios');
 const {
-    appendFindingToSpreadsheet,
+    findNextAvailableRow,
     getNextFindingId,
-    normalizeFindingXlsxStrings,
+    getSpreadsheetConfig,
+    readFindingRow,
+    readFindingRows,
     verifyFindingRow,
-    DATA_START_ROW
-} = require('./spreadsheet');
+    writeFinding
+} = require('./googleSheets');
 
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
 
-const ODOO_URL = process.env.ODOO_URL.trim();
-const db = process.env.ODOO_DB.trim();
-const username = process.env.ODOO_USERNAME.trim();
-const password = process.env.ODOO_API_KEY.trim();
+function requiredEnv(name) {
+    const value = process.env[name];
+    if (typeof value !== 'string' || !value.trim()) {
+        throw new Error(`Missing required environment variable ${name}. Set it in backend/.env.`);
+    }
+    return value.trim();
+}
+
+const ODOO_URL = requiredEnv('ODOO_URL');
+const db = requiredEnv('ODOO_DB');
+const username = requiredEnv('ODOO_USERNAME');
+const password = requiredEnv('ODOO_API_KEY');
 let uid = null;
 
 async function odooRequest(service, method, args) {
@@ -90,60 +100,6 @@ function resolveKnowledgeArticleId() {
     return id;
 }
 
-async function resolveSpreadsheetId() {
-    const configuredValue = (process.env.SPREADSHEET_URL || process.env.SPREADSHEET_ID || '').trim();
-    if (/^\d+$/.test(configuredValue)) {
-        const id = Number(configuredValue);
-        if (Number.isSafeInteger(id) && id > 0) return id;
-        throw new Error("SPREADSHEET_ID must be a positive numeric record ID.");
-    }
-
-    let spreadsheetUrl;
-    try {
-        spreadsheetUrl = new URL(configuredValue);
-    } catch {
-        throw new Error("Set SPREADSHEET_URL to the Odoo document link, or SPREADSHEET_ID to its numeric record ID.");
-    }
-
-    if (spreadsheetUrl.origin !== new URL(ODOO_URL).origin) {
-        throw new Error("SPREADSHEET_URL must use the configured ODOO_URL host.");
-    }
-
-    const spreadsheetRouteMatch = spreadsheetUrl.pathname.match(/\/odoo\/documents\/spreadsheet\/(\d+)\/?$/);
-    if (spreadsheetRouteMatch) {
-        const id = Number(spreadsheetRouteMatch[1]);
-        if (Number.isSafeInteger(id) && id > 0) return id;
-        throw new Error("SPREADSHEET_URL does not contain a valid spreadsheet record ID.");
-    }
-
-    const match = spreadsheetUrl.pathname.match(/\/odoo\/documents\/([^/]+)\/?$/);
-    if (!match) {
-        throw new Error("SPREADSHEET_URL must be an Odoo spreadsheet link or /odoo/documents/<token> link.");
-    }
-
-    const accessToken = decodeURIComponent(match[1]);
-    const tokenSeparator = accessToken.lastIndexOf('o');
-    if (tokenSeparator <= 0) {
-        throw new Error("SPREADSHEET_URL does not contain a valid Odoo document token.");
-    }
-
-    const encodedId = accessToken.slice(tokenSeparator + 1);
-    if (!/^[0-9a-f]+$/i.test(encodedId)) {
-        throw new Error("SPREADSHEET_URL does not contain a valid Odoo document ID.");
-    }
-
-    const id = Number.parseInt(encodedId, 16);
-    if (!Number.isSafeInteger(id) || id <= 0) {
-        throw new Error("SPREADSHEET_URL does not contain a valid Odoo document ID.");
-    }
-
-    const documents = await executeOdoo('documents.document', 'read', [[id]], { fields: ['document_token'] });
-    if (!Array.isArray(documents) || !documents[0] || documents[0].document_token !== accessToken.slice(0, tokenSeparator)) {
-        throw new Error("SPREADSHEET_URL does not match an accessible Odoo document.");
-    }
-    return id;
-}
-
 function parseImageData(imageData) {
     if (typeof imageData !== 'string') {
         throw new Error("Image data must be a base64 string.");
@@ -178,27 +134,14 @@ function escapeHtml(value) {
         .replace(/'/g, '&#39;');
 }
 
-function getRequestedSheetName() {
-    const spreadsheetConfig = process.env.SPREADSHEET_URL || process.env.SPREADSHEET_ID || '';
-    return /^https?:\/\//i.test(spreadsheetConfig)
-        ? new URL(spreadsheetConfig).searchParams.get('sid')
-        : null;
-}
-
 app.get('/next-finding-id', async (req, res) => {
-    let stage = 'resolving spreadsheet';
+    let stage = 'resolving Google spreadsheet';
     try {
         res.set('Cache-Control', 'no-store');
-        const spreadsheetId = await resolveSpreadsheetId();
-        stage = 'reading spreadsheet';
-        const spreadsheet = await executeOdoo('documents.document', 'read', [[spreadsheetId]], { fields: ['spreadsheet_data'] });
-        if (!spreadsheet || !spreadsheet[0] || !spreadsheet[0].spreadsheet_data) {
-            throw new Error('Could not find spreadsheet data.');
-        }
-
-        stage = 'parsing spreadsheet data';
-        const spreadsheetJson = JSON.parse(spreadsheet[0].spreadsheet_data);
-        const findingId = getNextFindingId(spreadsheetJson, getRequestedSheetName());
+        const { spreadsheetId, sheetName } = getSpreadsheetConfig();
+        stage = 'reading Google spreadsheet';
+        const rows = await readFindingRows(spreadsheetId, sheetName);
+        const findingId = getNextFindingId(rows);
         res.json({ findingId });
     } catch (error) {
         console.error(`❌ Error while ${stage}:`, error.message);
@@ -244,25 +187,13 @@ app.post('/save-finding', async (req, res) => {
 
         console.log(`Saving finding for journey ${cleanJourneyId}...`);
 
-        // --- 1. VALIDATE IMAGE & READ SPREADSHEET ---
+        // --- 1. VALIDATE IMAGE & READ GOOGLE SHEET ---
         const image = parseImageData(imageBase64);
-        stage = 'resolving spreadsheet';
-        const spreadsheetId = await resolveSpreadsheetId();
-        stage = 'reading spreadsheet';
-        const spreadsheet = await executeOdoo('documents.document', 'read', [[spreadsheetId]], { fields: ['spreadsheet_data'] });
-        
-        if (!spreadsheet || !spreadsheet[0] || !spreadsheet[0].spreadsheet_data) {
-            throw new Error("Could not find spreadsheet data.");
-        }
-
-        stage = 'parsing spreadsheet data';
-        const spreadsheetJson = JSON.parse(spreadsheet[0].spreadsheet_data);
-        const requestedSheetName = getRequestedSheetName();
-        const normalizedCellCount = normalizeFindingXlsxStrings(spreadsheetJson, requestedSheetName);
-        if (normalizedCellCount > 0) {
-            console.log(`Normalized ${normalizedCellCount} existing finding cells for Odoo.`);
-        }
-        const findingId = getNextFindingId(spreadsheetJson, requestedSheetName);
+        stage = 'resolving Google spreadsheet';
+        const { spreadsheetId, sheetName } = getSpreadsheetConfig();
+        stage = 'reading Google spreadsheet';
+        const existingRows = await readFindingRows(spreadsheetId, sheetName);
+        const findingId = getNextFindingId(existingRows);
         const screenshotFilename = `${findingId}.${image.extension}`;
         const spreadsheetFinding = {
             findingId,
@@ -274,11 +205,8 @@ app.post('/save-finding', async (req, res) => {
             screenshotFilename,
             rawObservation: cleanRawObservation
         };
-        const nextRowIndex = appendFindingToSpreadsheet(spreadsheetJson, spreadsheetFinding, requestedSheetName);
-        if (nextRowIndex < DATA_START_ROW) {
-            throw new Error(`Refusing to write finding data above row ${DATA_START_ROW}.`);
-        }
-        console.log(`Writing ${findingId} to spreadsheet ${spreadsheetId}, worksheet ${requestedSheetName || 'default'}, row ${nextRowIndex}.`);
+        const nextRowIndex = findNextAvailableRow(existingRows);
+        console.log(`Writing ${findingId} to Google spreadsheet ${spreadsheetId}, worksheet ${sheetName}, row ${nextRowIndex}.`);
 
         stage = 'reading Knowledge article';
         const knowledgeArticleId = resolveKnowledgeArticleId();
@@ -318,22 +246,14 @@ app.post('/save-finding', async (req, res) => {
             throw new Error("Odoo did not return the finding content saved to the Knowledge article.");
         }
 
-        stage = 'writing spreadsheet';
-        const spreadsheetData = JSON.stringify(spreadsheetJson);
-        await executeOdoo('documents.document', 'write', [[spreadsheetId], {
-            spreadsheet_data: spreadsheetData
-        }]);
+        stage = 'writing Google spreadsheet';
+        await writeFinding(spreadsheetId, sheetName, nextRowIndex, spreadsheetFinding);
 
-        stage = 'verifying spreadsheet write';
-        const savedSpreadsheet = await executeOdoo('documents.document', 'read', [[spreadsheetId]], { fields: ['spreadsheet_data'] });
-        if (!Array.isArray(savedSpreadsheet) || !savedSpreadsheet[0] || savedSpreadsheet[0].spreadsheet_data !== spreadsheetData) {
-            throw new Error("Odoo did not return the saved spreadsheet data.");
-        }
+        stage = 'verifying Google spreadsheet write';
+        const savedRow = await readFindingRow(spreadsheetId, sheetName, nextRowIndex);
+        verifyFindingRow(savedRow, spreadsheetFinding);
 
-        const savedWorkbook = JSON.parse(savedSpreadsheet[0].spreadsheet_data);
-        verifyFindingRow(savedWorkbook, spreadsheetFinding, nextRowIndex, requestedSheetName);
-
-        console.log(`✅ Verified spreadsheet ${spreadsheetId}, worksheet ${requestedSheetName || 'default'}, row ${nextRowIndex} (Finding ID: ${findingId}).`);
+        console.log(`✅ Verified Google spreadsheet ${spreadsheetId}, worksheet ${sheetName}, row ${nextRowIndex} (Finding ID: ${findingId}).`);
         
         res.json({
             success: true,
@@ -341,7 +261,7 @@ app.post('/save-finding', async (req, res) => {
             findingId,
             screenshotFilename,
             spreadsheetId,
-            worksheet: requestedSheetName,
+            worksheet: sheetName,
             row: nextRowIndex
         });
 
