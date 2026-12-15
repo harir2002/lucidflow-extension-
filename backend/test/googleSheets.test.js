@@ -2,30 +2,18 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
     findNextAvailableRow,
-    findingUpdateData,
-    getNextFindingId,
     getSpreadsheetConfig,
     verifyFindingRow
 } = require('../googleSheets');
 
 const finding = {
-    findingId: 'F-104',
-    journeyId: 'J-42',
-    url: 'https://example.com/page',
     pageStep: 2,
-    scope: 'Single Page / Flow',
-    patternCategory: 'False Urgency',
-    screenshotFilename: 'F-104.jpg',
+    patternCategory: 'Potential False Urgency',
+    severity: 'HIGH/CRITICAL',
+    screenshotFilename: '004_20261202-113400.png',
+    screenshotTime: '11.34 am - 2/12/2026',
     rawObservation: 'A timer is displayed beside the purchase button.'
 };
-
-test('chooses the next ID after the highest existing Finding ID', () => {
-    assert.equal(getNextFindingId([['F-101'], ['F-103'], ['Other ID']]), 'F-104');
-});
-
-test('starts Finding IDs at F-101 when no IDs exist', () => {
-    assert.equal(getNextFindingId([]), 'F-101');
-});
 
 test('reads spreadsheet ID and tab name from environment configuration', () => {
     const originalSheetId = process.env.GOOGLE_SHEET_ID;
@@ -59,32 +47,16 @@ test('uses the first empty row starting at row 5', () => {
     assert.equal(findNextAvailableRow([['F-101'], ['F-102']]), 7);
 });
 
-test('maps finding details to columns A-F and M-N without overwriting G-L', () => {
-    assert.deepEqual(findingUpdateData("Findings' Register", 5, finding), [
-        {
-            range: "'Findings'' Register'!A5:F5",
-            values: [[
-                finding.findingId,
-                finding.journeyId,
-                finding.url,
-                finding.pageStep,
-                finding.scope,
-                finding.patternCategory
-            ]]
-        },
-        {
-            range: "'Findings'' Register'!M5:N5",
-            values: [[finding.screenshotFilename, finding.rawObservation]]
-        }
-    ]);
-});
+test('verifies owned cells read back from the matched row', () => {
+    const row = new Array(12).fill('');
+    row[2] = '2';
+    row[4] = finding.patternCategory;
+    row[7] = finding.severity;
+    row[8] = 'Yes';
+    row[9] = finding.screenshotFilename;
+    row[10] = finding.screenshotTime;
+    row[11] = finding.rawObservation;
 
-test('verifies values read back from Google Sheets', () => {
-    const row = new Array(14).fill('');
-    row.splice(0, 6, 'F-104', 'J-42', 'https://example.com/page', '2', 'Single Page / Flow', 'False Urgency');
-    row[12] = 'F-104.jpg';
-    row[13] = finding.rawObservation;
-
-    assert.doesNotThrow(() => verifyFindingRow(row, finding));
-    assert.throws(() => verifyFindingRow([], finding), /column A/);
+    assert.doesNotThrow(() => verifyFindingRow(row, finding, 8));
+    assert.throws(() => verifyFindingRow(row, { ...finding, rawObservation: 'different' }, 8), /L8/);
 });

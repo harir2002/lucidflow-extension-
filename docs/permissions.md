@@ -1,0 +1,5 @@
+- `activeTab`: read and screenshot only the tab where the toolbar icon was clicked.
+- `scripting`: inject the capture page script into that clicked tab.
+- `storage`: keep the backend key in this browser after it is entered once.
+- `https://YOUR-SERVICE.onrender.com/*`: let the extension call the Render backend. Replace `YOUR-SERVICE` with the real service name.
+- Owned sheet writes are C, E, H, I, J, K, and L. H is Severity (`HIGH/CRITICAL`, `MEDIUM`, `LOW`). I is always `Yes`. Column E is the pattern name chosen on the form.

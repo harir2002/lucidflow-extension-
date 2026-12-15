@@ -3,17 +3,34 @@ const express = require('express');
 const cors = require('cors');
 const axios = require('axios');
 const {
-    findNextAvailableRow,
-    getNextFindingId,
+    assertWritableHeaders,
+    getSheetsReadCount,
     getSpreadsheetConfig,
     readFindingRow,
     readFindingRows,
+    resetSheetsReadCount,
+    SHEETS_BUSY_MESSAGE,
     verifyFindingRow,
     writeFinding
 } = require('./googleSheets');
+const {
+    formatScreenshotFilename,
+    formatScreenshotTime,
+    canonicaliseUrl,
+    writtenPattern
+} = require('../shared/canonicalUrl');
+const { findPatternDuplicates, matchFindingById, matchStatusCode, openFindingRows } = require('./findingMatch');
+const { severityError } = require('../shared/severity');
+const { allowedOrigins, originAllowed, requireApiKey } = require('./access');
 
 const app = express();
-app.use(cors());
+const extensionOrigins = process.env.EXTENSION_ORIGIN || '';
+const odooDisabled = process.env.ODOO_DISABLED === '1';
+app.use(cors({
+    origin(origin, callback) {
+        callback(null, originAllowed(origin, extensionOrigins));
+    }
+}));
 app.use(express.json({ limit: '50mb' }));
 
 function requiredEnv(name) {
@@ -134,37 +151,109 @@ function escapeHtml(value) {
         .replace(/'/g, '&#39;');
 }
 
-app.get('/next-finding-id', async (req, res) => {
-    let stage = 'resolving Google spreadsheet';
+function sendMatchError(res, error) {
+    return res.status(matchStatusCode(error)).json({ error });
+}
+
+const openRowsCache = new Map();
+const OPEN_ROWS_CACHE_MS = 10000;
+
+function openRowsCacheKey(spreadsheetId, pageUrl) {
+    const canonical = canonicaliseUrl(pageUrl);
+    if (!canonical) return '';
+    return spreadsheetId + '\n' + canonical;
+}
+
+function cachedOpenRows(key) {
+    const hit = openRowsCache.get(key);
+    if (!hit) return null;
+    if (Date.now() >= hit.expiresAt) {
+        openRowsCache.delete(key);
+        return null;
+    }
+    return hit.rows;
+}
+
+app.get('/health', (req, res) => {
+    res.status(200).json({ ok: true });
+});
+
+app.get('/open-rows', requireApiKey, async (req, res) => {
+    watchSheetReads(res);
+    let stage = 'checking sheet headers';
     try {
         res.set('Cache-Control', 'no-store');
-        const { spreadsheetId, sheetName } = getSpreadsheetConfig();
+        const pageUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+        if (!pageUrl) return res.status(400).json({ error: 'Page URL is required.' });
+        const { spreadsheetId } = getSpreadsheetConfig();
+        const cacheKey = openRowsCacheKey(spreadsheetId, pageUrl);
+        if (!cacheKey) return res.status(400).json({ error: 'Page URL must be a valid HTTP or HTTPS URL.' });
+        const cached = cachedOpenRows(cacheKey);
+        if (cached) return res.json({ rows: cached });
+        await assertWritableHeaders(spreadsheetId);
         stage = 'reading Google spreadsheet';
-        const rows = await readFindingRows(spreadsheetId, sheetName);
-        const findingId = getNextFindingId(rows);
-        res.json({ findingId });
+        const rows = await readFindingRows(spreadsheetId);
+        const opened = openFindingRows(rows, pageUrl);
+        if (opened.error) return res.status(400).json({ error: opened.error });
+        openRowsCache.set(cacheKey, { expiresAt: Date.now() + OPEN_ROWS_CACHE_MS, rows: opened.rows });
+        res.json({ rows: opened.rows });
     } catch (error) {
-        console.error(`❌ Error while ${stage}:`, error.message);
-        if (error.odooDebug) console.error('Odoo traceback:\n', error.odooDebug);
-        res.status(500).json({ error: `Failed while ${stage}: ${error.message}` });
+        sendRouteError(res, stage, error);
     }
 });
 
-app.post('/save-finding', async (req, res) => {
+function watchSheetReads(res) {
+    resetSheetsReadCount();
+    res.on('finish', () => {
+        console.log(`Sheets read requests: ${getSheetsReadCount()}`);
+    });
+}
+
+function sendRouteError(res, stage, error) {
+    console.error(`❌ Error while ${stage}:`, error.message);
+    if (error.odooDebug) console.error('Odoo traceback:\n', error.odooDebug);
+    if (error.message === SHEETS_BUSY_MESSAGE) {
+        return res.status(error.statusCode || 503).json({ error: error.message });
+    }
+    return res.status(error.statusCode || 500).json({ error: `Failed while ${stage}: ${error.message}` });
+}
+
+app.get('/next-finding-id', async (req, res) => {
+    watchSheetReads(res);
+    let stage = 'checking sheet headers';
+    try {
+        res.set('Cache-Control', 'no-store');
+        const pageUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+        if (!pageUrl) return res.status(400).json({ error: 'Page URL is required.' });
+        const { spreadsheetId } = getSpreadsheetConfig();
+        await assertWritableHeaders(spreadsheetId);
+        stage = 'reading Google spreadsheet';
+        const rows = await readFindingRows(spreadsheetId);
+        const resolved = matchFindingRows(rows, pageUrl);
+        if (resolved.error) return sendMatchError(res, resolved.error);
+        res.json({ findingId: resolved.match.findingId, row: resolved.match.rowNumber });
+    } catch (error) {
+        sendRouteError(res, stage, error);
+    }
+});
+
+app.post('/save-finding', requireApiKey, async (req, res) => {
+    watchSheetReads(res);
     let stage = 'validating finding';
     try {
-        const { journeyId, scope, patternCategory, pageStep, rawObservation, imageBase64, url } = req.body || {};
-        const cleanJourneyId = typeof journeyId === 'string' ? journeyId.trim() : '';
-        const cleanPatternCategory = typeof patternCategory === 'string' ? patternCategory.trim() : '';
+        const { patternCategory, pageStep, rawObservation, imageBase64, url, findingId, severity } = req.body || {};
+        const cleanPattern = typeof patternCategory === 'string' ? patternCategory.trim() : '';
         const cleanRawObservation = typeof rawObservation === 'string' ? rawObservation.trim() : '';
         const cleanUrl = typeof url === 'string' ? url.trim() : '';
+        const cleanFindingId = findingId == null ? '' : String(findingId).trim();
+        const cleanSeverity = typeof severity === 'string' ? severity : '';
         const parsedPageStep = pageStep === undefined || pageStep === '' ? NaN : Number(pageStep);
         const missingFields = [];
 
-        if (!cleanJourneyId) missingFields.push('Journey ID');
+        if (!cleanFindingId) missingFields.push('Finding ID');
         if (!Number.isInteger(parsedPageStep) || parsedPageStep < 1) missingFields.push('valid Page / Step');
-        if (typeof scope !== 'string' || !scope.trim()) missingFields.push('Scope');
-        if (!cleanPatternCategory) missingFields.push('Pattern Category');
+        if (!cleanPattern) missingFields.push('Pattern Category');
+        if (!cleanSeverity) missingFields.push('Severity');
         if (!cleanRawObservation) missingFields.push('Raw Factual Observation');
         if (!cleanUrl) missingFields.push('Page URL');
         if (!imageBase64) missingFields.push('Screenshot');
@@ -172,8 +261,14 @@ app.post('/save-finding', async (req, res) => {
             return res.status(400).json({ error: `Complete all required fields: ${missingFields.join(', ')}.` });
         }
 
-        if (!['Single Page / Flow', 'Site-Wide / Template'].includes(scope.trim())) {
-            return res.status(400).json({ error: 'Scope must be Single Page / Flow or Site-Wide / Template.' });
+        const invalidSeverity = severityError(cleanSeverity);
+        if (invalidSeverity) return res.status(400).json({ error: invalidSeverity });
+
+        let writtenCategory;
+        try {
+            writtenCategory = writtenPattern(cleanPattern, 'High');
+        } catch (error) {
+            return res.status(400).json({ error: error.message });
         }
         let parsedUrl;
         try {
@@ -184,94 +279,133 @@ app.post('/save-finding', async (req, res) => {
         if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
             return res.status(400).json({ error: 'Page URL must be a valid HTTP or HTTPS URL.' });
         }
-
-        console.log(`Saving finding for journey ${cleanJourneyId}...`);
-
-        // --- 1. VALIDATE IMAGE & READ GOOGLE SHEET ---
         const image = parseImageData(imageBase64);
-        stage = 'resolving Google spreadsheet';
-        const { spreadsheetId, sheetName } = getSpreadsheetConfig();
+        stage = 'checking sheet headers';
+        const { spreadsheetId } = getSpreadsheetConfig();
+        await assertWritableHeaders(spreadsheetId);
         stage = 'reading Google spreadsheet';
-        const existingRows = await readFindingRows(spreadsheetId, sheetName);
-        const findingId = getNextFindingId(existingRows);
-        const screenshotFilename = `${findingId}.${image.extension}`;
+        const existingRows = await readFindingRows(spreadsheetId);
+        const resolved = matchFindingById(existingRows, cleanUrl, cleanFindingId);
+        if (resolved.error) return sendMatchError(res, resolved.error);
+        const duplicates = findPatternDuplicates(existingRows, cleanUrl, writtenCategory);
+        if (duplicates.length) {
+            return res.status(409).json({
+                error: `This URL and pattern are already logged on row ${duplicates.join(', ')}.`
+            });
+        }
+
+        stage = 'confirming the matched row is still empty';
+        const freshRow = await readFindingRow(spreadsheetId, resolved.match.rowNumber);
+        const confirmed = matchFindingById([freshRow], cleanUrl, cleanFindingId, resolved.match.rowNumber);
+        if (confirmed.error) return sendMatchError(res, confirmed.error);
+
+        const capturedAt = new Date();
+        const matchedFindingId = confirmed.match.findingId;
+        const screenshotFilename = formatScreenshotFilename(matchedFindingId, capturedAt);
+        const screenshotTime = formatScreenshotTime(capturedAt);
         const spreadsheetFinding = {
-            findingId,
-            journeyId: cleanJourneyId,
-            url: cleanUrl,
             pageStep: parsedPageStep,
-            scope: scope.trim(),
-            patternCategory: cleanPatternCategory,
+            patternCategory: writtenCategory,
+            severity: cleanSeverity,
             screenshotFilename,
+            screenshotTime,
             rawObservation: cleanRawObservation
         };
-        const nextRowIndex = findNextAvailableRow(existingRows);
-        console.log(`Writing ${findingId} to Google spreadsheet ${spreadsheetId}, worksheet ${sheetName}, row ${nextRowIndex}.`);
-
-        stage = 'reading Knowledge article';
-        const knowledgeArticleId = resolveKnowledgeArticleId();
-        const article = await executeOdoo('knowledge.article', 'read', [[knowledgeArticleId]], { fields: ['body'] });
-        if (!Array.isArray(article) || !article[0]) {
-            throw new Error("Could not find the configured Knowledge article.");
-        }
-
-        // --- 2. CREATE IMAGE & ADD FINDING TO KNOWLEDGE ---
-        stage = 'creating image attachment';
-        const attachmentId = await executeOdoo('ir.attachment', 'create', [{
-            name: screenshotFilename,
-            raw: image.base64,
-            mimetype: image.mimetype,
-            res_model: 'knowledge.article',
-            res_id: knowledgeArticleId
-        }]);
-        
-        console.log(`✅ Image saved to Knowledge. Attachment ID: ${attachmentId}`);
-
-        stage = 'embedding finding in Knowledge article';
-        const attachmentTokens = await executeOdoo('ir.attachment', 'generate_access_token', [[attachmentId]]);
-        if (!Array.isArray(attachmentTokens) || !attachmentTokens[0]) {
-            throw new Error("Could not generate an access token for the screenshot.");
-        }
-        const imageUrl = `/web/image/${attachmentId}?access_token=${encodeURIComponent(attachmentTokens[0])}`;
-        const category = cleanPatternCategory;
-        const knowledgeEntry = `<h3>${escapeHtml(findingId)}</h3><p>Category: ${escapeHtml(category)}</p><p><img src="${imageUrl}" alt="Screenshot for ${escapeHtml(findingId)}" class="img img-fluid"/></p>`;
-        await executeOdoo('knowledge.article', 'write', [[knowledgeArticleId], {
-            body: `${article[0].body || ''}${knowledgeEntry}`
-        }]);
-
-        stage = 'verifying Knowledge article update';
-        const savedArticle = await executeOdoo('knowledge.article', 'read', [[knowledgeArticleId]], { fields: ['body'] });
-        const savedArticleBody = Array.isArray(savedArticle) && savedArticle[0] ? savedArticle[0].body : null;
-        if (typeof savedArticleBody !== 'string' || !savedArticleBody.includes(findingId) || !savedArticleBody.includes(imageUrl)) {
-            throw new Error("Odoo did not return the finding content saved to the Knowledge article.");
-        }
+        console.log(`Writing finding ${matchedFindingId} on row ${confirmed.match.rowNumber}.`);
 
         stage = 'writing Google spreadsheet';
-        await writeFinding(spreadsheetId, sheetName, nextRowIndex, spreadsheetFinding);
-
+        await writeFinding(spreadsheetId, confirmed.match.rowNumber, spreadsheetFinding);
         stage = 'verifying Google spreadsheet write';
-        const savedRow = await readFindingRow(spreadsheetId, sheetName, nextRowIndex);
-        verifyFindingRow(savedRow, spreadsheetFinding);
+        const savedRow = await readFindingRow(spreadsheetId, confirmed.match.rowNumber);
+        verifyFindingRow(savedRow, spreadsheetFinding, confirmed.match.rowNumber);
+        const cacheKey = openRowsCacheKey(spreadsheetId, cleanUrl);
+        if (cacheKey) openRowsCache.delete(cacheKey);
 
-        console.log(`✅ Verified Google spreadsheet ${spreadsheetId}, worksheet ${sheetName}, row ${nextRowIndex} (Finding ID: ${findingId}).`);
-        
-        res.json({
+        const sheetResult = {
             success: true,
-            attachmentId,
-            findingId,
+            findingId: matchedFindingId,
             screenshotFilename,
+            screenshotTime,
             spreadsheetId,
-            worksheet: sheetName,
-            row: nextRowIndex
-        });
+            worksheet: 'Findings Register',
+            row: confirmed.match.rowNumber
+        };
+
+        if (odooDisabled) {
+            console.log(`Verified Findings Register row ${confirmed.match.rowNumber} (Finding ID: ${matchedFindingId}). Odoo skipped.`);
+            return res.json({ ...sheetResult, partial: false, odooDisabled: true });
+        }
+
+        try {
+            stage = 'reading Knowledge article';
+            const knowledgeArticleId = resolveKnowledgeArticleId();
+            const article = await executeOdoo('knowledge.article', 'read', [[knowledgeArticleId]], { fields: ['body'] });
+            if (!Array.isArray(article) || !article[0]) {
+                throw new Error('Could not find the configured Knowledge article.');
+            }
+            stage = 'creating image attachment';
+            const attachmentId = await executeOdoo('ir.attachment', 'create', [{
+                name: screenshotFilename,
+                raw: image.base64,
+                mimetype: image.mimetype,
+                res_model: 'knowledge.article',
+                res_id: knowledgeArticleId
+            }]);
+            stage = 'embedding finding in Knowledge article';
+            const attachmentTokens = await executeOdoo('ir.attachment', 'generate_access_token', [[attachmentId]]);
+            if (!Array.isArray(attachmentTokens) || !attachmentTokens[0]) {
+                throw new Error('Could not generate an access token for the screenshot.');
+            }
+            const imageUrl = `/web/image/${attachmentId}?access_token=${encodeURIComponent(attachmentTokens[0])}`;
+            const knowledgeEntry = `<h3>${escapeHtml(matchedFindingId)}</h3><p>Category: ${escapeHtml(writtenCategory)}</p><p><img src="${imageUrl}" alt="Screenshot for ${escapeHtml(matchedFindingId)}" class="img img-fluid"/></p>`;
+            await executeOdoo('knowledge.article', 'write', [[knowledgeArticleId], {
+                body: `${article[0].body || ''}${knowledgeEntry}`
+            }]);
+            stage = 'verifying Knowledge article update';
+            const savedArticle = await executeOdoo('knowledge.article', 'read', [[knowledgeArticleId]], { fields: ['body'] });
+            const savedArticleBody = Array.isArray(savedArticle) && savedArticle[0] ? savedArticle[0].body : null;
+            if (typeof savedArticleBody !== 'string' || !savedArticleBody.includes(matchedFindingId) || !savedArticleBody.includes(imageUrl)) {
+                throw new Error('Odoo did not return the finding content saved to the Knowledge article.');
+            }
+            console.log(`Verified Findings Register row ${confirmed.match.rowNumber} (Finding ID: ${matchedFindingId}).`);
+            res.json({ ...sheetResult, attachmentId, partial: false });
+        } catch (error) {
+            console.error(`❌ Sheet row ${confirmed.match.rowNumber} was saved, then Odoo failed while ${stage}:`, error.message);
+            if (error.odooDebug) console.error('Odoo traceback:\n', error.odooDebug);
+            return res.json({
+                ...sheetResult,
+                partial: true,
+                warning: `Saved to Google Sheets row ${confirmed.match.rowNumber}, but Odoo Knowledge was not updated: ${error.message}`
+            });
+        }
+        return;
 
     } catch (error) {
-        console.error(`❌ Error while ${stage}:`, error.message);
-        if (error.odooDebug) console.error("Odoo traceback:\n", error.odooDebug);
-        res.status(500).json({ error: `Failed while ${stage}: ${error.message}` });
+        sendRouteError(res, stage, error);
     }
 });
 
-authenticateOdoo().then(() => {
-    app.listen(5000, () => console.log('🚀 LucidFlow Backend running on http://localhost:5000'));
-});
+async function boot() {
+    if (!allowedOrigins(extensionOrigins).length) {
+        console.error('EXTENSION_ORIGIN is not set. Browser saves are rejected until it lists chrome-extension://<extension-id>.');
+    }
+    if (!process.env.LUCIDFLOW_API_KEY) {
+        console.error('LUCIDFLOW_API_KEY is not set. /open-rows and /save-finding will refuse every request.');
+    }
+    try {
+        const { spreadsheetId } = getSpreadsheetConfig();
+        await assertWritableHeaders(spreadsheetId);
+        console.log('Sheet headers match the expected layout.');
+    } catch (error) {
+        console.error(error.message);
+    }
+    const port = Number(process.env.PORT) || 5000;
+    app.listen(port, () => console.log('LucidFlow Backend running on port ' + port));
+}
+
+if (odooDisabled) {
+    console.log('ODOO_DISABLED=1: Odoo calls are skipped.');
+    boot();
+} else {
+    authenticateOdoo().then(boot);
+}

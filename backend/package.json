@@ -5,7 +5,8 @@
   "main": "index.js",
   "scripts": {
     "test": "node --test",
-    "start": "node server.js"
+    "start": "node server.js",
+    "check:sheets": "node scripts/check-sheets-connection.js"
   },
   "keywords": [],
   "author": "",

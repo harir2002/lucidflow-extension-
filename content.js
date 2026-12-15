@@ -1,11 +1,30 @@
+function showBlocked(message) {
+    const notice = document.createElement('div');
+    notice.setAttribute('role', 'alert');
+    notice.textContent = message;
+    Object.assign(notice.style, {
+        position: 'fixed',
+        top: '16px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        zIndex: '2147483647',
+        maxWidth: '480px',
+        padding: '12px 16px',
+        borderRadius: '8px',
+        background: '#7a271a',
+        color: '#fff',
+        font: '14px Arial, sans-serif'
+    });
+    document.body.appendChild(notice);
+}
+
 // Prevent multiple injections if the user clicks the icon twice
 if (!window.hasLucidFlowInjected) {
     window.hasLucidFlowInjected = true;
-
-    // Ask background to take screenshot
     chrome.runtime.sendMessage({ action: "captureTab" }, (response) => {
         if (!response || !response.image) {
-            console.error("Could not capture a screenshot of the current tab.");
+            const message = response && response.error ? response.error : "Could not capture a screenshot of the current tab.";
+            showBlocked(message);
             window.hasLucidFlowInjected = false;
             return;
         }
@@ -258,7 +277,7 @@ function showCropPreview(screenshot, pageUrl) {
             sourceX, sourceY, sourceWidth, sourceHeight,
             0, 0, sourceWidth, sourceHeight
         );
-        return cropCanvas.toDataURL('image/jpeg', 0.8);
+        return cropCanvas.toDataURL('image/png');
     };
 
     const finish = imageData => {
@@ -351,7 +370,7 @@ function showCropPreview(screenshot, pageUrl) {
         const fullContext = fullCanvas.getContext('2d');
         if (!fullContext) throw new Error('Could not prepare the full screenshot.');
         fullContext.drawImage(screenshot, 0, 0);
-        finish(fullCanvas.toDataURL('image/jpeg', 0.8));
+        finish(fullCanvas.toDataURL('image/png'));
     });
     cropButton.addEventListener('pointerdown', event => event.stopPropagation());
     fullButton.addEventListener('pointerdown', event => event.stopPropagation());
@@ -361,6 +380,11 @@ function showCropPreview(screenshot, pageUrl) {
     drawOverlay();
 }
 function showFormOverlay(imageData, pageUrl) {
+    if (!window.LucidFlowUrl) {
+        window.hasLucidFlowInjected = false;
+        console.error('LucidFlow URL helper did not load.');
+        return;
+    }
     const style = document.createElement('style');
     style.textContent = `
         .lf-modal, .lf-modal * { box-sizing: border-box; }
@@ -434,34 +458,38 @@ function showFormOverlay(imageData, pageUrl) {
             </header>
             <img id="lf-preview" class="lf-preview" alt="Screenshot attached to this finding">
             <form id="lf-form">
-                <div class="lf-grid">
+                <div class="lf-field lf-field-wide" id="lf-keyRow">
+                    <label class="lf-label" for="lf-apiKey">Backend key <span class="lf-required" aria-hidden="true">*</span></label>
+                    <input class="lf-control" type="password" id="lf-apiKey" autocomplete="off">
+                    <button id="lf-saveKey" class="lf-save" type="button">Save key on this browser</button>
+                </div>
                     <div class="lf-field">
-                        <label class="lf-label" for="lf-findingId">Finding ID</label>
-                        <input class="lf-control" type="text" id="lf-findingId" readonly aria-describedby="lf-status">
+                        <label class="lf-label" for="lf-findingId">Finding ID <span class="lf-required" aria-hidden="true">*</span></label>
+                        <select class="lf-control" id="lf-findingId" required aria-describedby="lf-status">
+                            <option value="">Looking up open Finding IDs...</option>
+                        </select>
                     </div>
                     <div class="lf-field">
-                        <label class="lf-label" for="lf-journeyId">Journey ID <span class="lf-required" aria-hidden="true">*</span></label>
-                        <input class="lf-control" type="text" id="lf-journeyId" value="J01" required maxlength="100" autocomplete="off">
+                        <label class="lf-label" for="lf-pageStep">Page / Step <span class="lf-required" aria-hidden="true">*</span></label>
+                        <input class="lf-control" type="number" id="lf-pageStep" min="1" step="1" value="1" required>
                     </div>
                     <div class="lf-field lf-field-wide">
                         <label class="lf-label" for="lf-url">Page URL</label>
                         <input class="lf-control" type="url" id="lf-url" readonly>
                     </div>
                     <div class="lf-field">
-                        <label class="lf-label" for="lf-pageStep">Page / Step <span class="lf-required" aria-hidden="true">*</span></label>
-                        <input class="lf-control" type="number" id="lf-pageStep" min="1" step="1" value="1" required>
-                    </div>
-                    <div class="lf-field">
-                        <label class="lf-label" for="lf-scope">Scope <span class="lf-required" aria-hidden="true">*</span></label>
-                        <select class="lf-control" id="lf-scope" required>
-                            <option value="">Choose a scope</option>
-                            <option value="Single Page / Flow">Single Page / Flow</option>
-                            <option value="Site-Wide / Template">Site-Wide / Template</option>
+                        <label class="lf-label" for="lf-patternCategory">Pattern Category <span class="lf-required" aria-hidden="true">*</span></label>
+                        <select class="lf-control" id="lf-patternCategory" required>
+                            <option value="">Choose a pattern</option>
+                            ${window.LucidFlowUrl.PATTERNS.map((name) => `<option value="${name}">${name}</option>`).join('')}
                         </select>
                     </div>
-                    <div class="lf-field lf-field-wide">
-                        <label class="lf-label" for="lf-patternCategory">Pattern Category <span class="lf-required" aria-hidden="true">*</span></label>
-                        <input class="lf-control" type="text" id="lf-patternCategory" required maxlength="200" placeholder="e.g. Forced continuity">
+                    <div class="lf-field">
+                        <label class="lf-label" for="lf-severity">Severity <span class="lf-required" aria-hidden="true">*</span></label>
+                        <select class="lf-control" id="lf-severity" required>
+                            <option value="">Choose severity</option>
+                            ${window.LucidFlowSeverity.SEVERITY.map((name) => `<option value="${name}">${name}</option>`).join('')}
+                        </select>
                     </div>
                     <div class="lf-field">
                         <label class="lf-label" for="lf-screenshotFilename">Screenshot filename</label>
@@ -473,8 +501,16 @@ function showFormOverlay(imageData, pageUrl) {
                         <p class="lf-help">Keep it factual and specific; avoid assumptions about intent.</p>
                     </div>
                 </div>
+                <label class="lf-help" for="lf-noPersonal" style="display:flex;gap:8px;align-items:flex-start;margin-top:14px;">
+                    <input id="lf-noPersonal" type="checkbox" style="margin-top:3px;">
+                    <span>No personal data, OTP or payment details are visible in this screenshot.</span>
+                </label>
                 <button id="lf-saveBtn" class="lf-save" type="submit" disabled>Save finding</button>
                 <p id="lf-status" class="lf-status" role="status" aria-live="polite"></p>
+                <footer style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;color:#667085;font-size:12px;">
+                    <span id="lf-version"></span>
+                    <button id="lf-diagnostics" type="button" style="border:0;background:transparent;color:#465fff;cursor:pointer;">Copy diagnostics</button>
+                </footer>
             </form>
         </section>
     `;
@@ -482,19 +518,118 @@ function showFormOverlay(imageData, pageUrl) {
     modal.querySelector('#lf-preview').src = imageData;
 
     const findingIdEl = modal.querySelector('#lf-findingId');
-    const journeyIdEl = modal.querySelector('#lf-journeyId');
     const urlEl = modal.querySelector('#lf-url');
     const pageStepEl = modal.querySelector('#lf-pageStep');
-    const scopeEl = modal.querySelector('#lf-scope');
     const patternCategoryEl = modal.querySelector('#lf-patternCategory');
+    const severityEl = modal.querySelector('#lf-severity');
     const screenshotFilenameEl = modal.querySelector('#lf-screenshotFilename');
     const rawObservationEl = modal.querySelector('#lf-rawObservation');
     const saveButton = modal.querySelector('#lf-saveBtn');
+    const attestBox = modal.querySelector('#lf-noPersonal');
     const statusEl = modal.querySelector('#lf-status');
     const form = modal.querySelector('#lf-form');
+    const keyRow = modal.querySelector('#lf-keyRow');
+    chrome.runtime.onMessage.addListener((message) => {
+        if (message && message.action === 'serverStatus') {
+            statusEl.textContent = message.message;
+            statusEl.style.color = '#b54708';
+        }
+    });
     let findingIdReady = false;
+    modal.querySelector('#lf-version').textContent = 'LucidFlow Capture ' + chrome.runtime.getManifest().version;
+    const refreshSave = () => {
+        saveButton.disabled = !(findingIdReady && attestBox.checked);
+    };
+    attestBox.addEventListener('change', refreshSave);
+    modal.querySelector('#lf-diagnostics').addEventListener('click', async () => {
+        const response = await askBackend({ action: 'getDiagnostics' });
+        const text = JSON.stringify(response.diagnostics || []);
+        try {
+            await navigator.clipboard.writeText(text);
+            statusEl.textContent = 'Diagnostics copied.';
+        } catch (error) {
+            statusEl.textContent = 'Could not copy diagnostics.';
+        }
+    });
     urlEl.value = pageUrl;
-    statusEl.textContent = 'Checking the next available Finding ID...';
+
+    const askBackend = (message) => new Promise((resolve, reject) => {
+        chrome.runtime.sendMessage(message, (response) => {
+            if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+            else resolve(response || {});
+        });
+    });
+
+    const lookupRows = () => {
+        statusEl.textContent = 'Looking up this page in the Findings Register...';
+        statusEl.style.color = '#555';
+        askBackend({ action: 'lookupFinding', url: pageUrl })
+            .then((response) => {
+                const data = response.data || {};
+                if (!response.ok) throw new Error(data.error || 'Could not match this page to the Findings Register.');
+                const rows = Array.isArray(data.rows) ? data.rows : [];
+                findingIdEl.innerHTML = '';
+                if (!rows.length) {
+                    findingIdEl.disabled = true;
+                    findingIdReady = false;
+                    refreshSave();
+                    statusEl.textContent = 'No open Finding ID for this URL';
+                    statusEl.style.color = 'red';
+                    return;
+                }
+                if (rows.length > 1) {
+                    const placeholder = document.createElement('option');
+                    placeholder.value = '';
+                    placeholder.textContent = 'Select a Finding ID';
+                    findingIdEl.appendChild(placeholder);
+                }
+                rows.forEach((item) => {
+                    const option = document.createElement('option');
+                    option.value = item.findingId;
+                    option.textContent = item.findingId + ' (row ' + item.rowNumber + ')';
+                    findingIdEl.appendChild(option);
+                });
+                findingIdEl.disabled = false;
+                if (rows.length === 1) {
+                    findingIdEl.value = rows[0].findingId;
+                    findingIdReady = true;
+                    screenshotFilenameEl.value = window.LucidFlowUrl.formatScreenshotFilename(rows[0].findingId, new Date());
+                    statusEl.textContent = 'Matched row ' + rows[0].rowNumber + '. Severity is written to column H. Client review will be saved as Yes.';
+                } else {
+                    findingIdReady = false;
+                    screenshotFilenameEl.value = '';
+                    statusEl.textContent = 'Choose the Finding ID for this page.';
+                }
+                statusEl.style.color = '#555';
+                refreshSave();
+            })
+            .catch((error) => {
+                findingIdReady = false;
+                refreshSave();
+                statusEl.textContent = error.message;
+                statusEl.style.color = 'red';
+            });
+    };
+
+    modal.querySelector('#lf-saveKey').addEventListener('click', () => {
+        const key = modal.querySelector('#lf-apiKey').value.trim();
+        if (!key) return;
+        askBackend({ action: 'saveApiKey', key }).then((response) => {
+            if (!response.ok) return;
+            keyRow.hidden = true;
+            lookupRows();
+        });
+    });
+
+    askBackend({ action: 'getApiKey' }).then((response) => {
+        if (response.hasKey) {
+            keyRow.hidden = true;
+            lookupRows();
+        } else {
+            statusEl.textContent = 'Enter the backend key once. It stays in this browser.';
+            statusEl.style.color = '#555';
+        }
+    });
 
     const closeModal = () => {
         modal.remove();
@@ -506,74 +641,66 @@ function showFormOverlay(imageData, pageUrl) {
         if (event.key === 'Escape') closeModal();
     });
 
-    fetch('http://localhost:5000/next-finding-id', { cache: 'no-store' })
-        .then(async (response) => {
-            const data = await response.json();
-            if (!response.ok) throw new Error(data.error || 'Could not get the next Finding ID.');
-            if (typeof data.findingId !== 'string' || !/^F-\d+$/.test(data.findingId)) {
-                throw new Error('Backend returned an invalid Finding ID.');
-            }
-            findingIdEl.value = data.findingId;
-            screenshotFilenameEl.value = `${data.findingId}.jpg`;
-            findingIdReady = true;
-            saveButton.disabled = false;
-            statusEl.textContent = 'Ready to save.';
-            statusEl.style.color = '#555';
-        })
-        .catch((error) => {
-            statusEl.textContent = `Could not load a unique Finding ID: ${error.message}`;
-            statusEl.style.color = 'red';
-        });
+    findingIdEl.addEventListener('change', () => {
+        findingIdReady = Boolean(findingIdEl.value);
+        screenshotFilenameEl.value = findingIdEl.value
+            ? window.LucidFlowUrl.formatScreenshotFilename(findingIdEl.value, new Date())
+            : '';
+        refreshSave();
+    });
 
-    setTimeout(() => journeyIdEl.focus(), 100);
+    setTimeout(() => pageStepEl.focus(), 100);
 
     form.addEventListener('submit', async (event) => {
         event.preventDefault();
-        const journeyId = journeyIdEl.value.trim();
         const pageStep = Number(pageStepEl.value);
-        const scope = scopeEl.value;
-        const patternCategory = patternCategoryEl.value.trim();
+        const patternCategory = patternCategoryEl.value;
+        const severity = severityEl.value;
         const rawObservation = rawObservationEl.value.trim();
 
         if (!findingIdReady) {
-            statusEl.textContent = 'A unique Finding ID has not been loaded yet.';
-            statusEl.style.color = "red";
+            statusEl.textContent = 'This page has not been matched to a Findings Register row.';
+            statusEl.style.color = 'red';
             return;
         }
-        if (!journeyId || !scope || !patternCategory || !rawObservation || !Number.isInteger(pageStep) || pageStep < 1) {
+        if (!attestBox.checked) return;
+        if (!patternCategory || !severity || !rawObservation || !Number.isInteger(pageStep) || pageStep < 1) {
             statusEl.textContent = 'Complete all required fields before saving.';
             statusEl.style.color = 'red';
             return;
         }
 
-        statusEl.textContent = "Saving to Google Sheets and Odoo Knowledge...";
-        statusEl.style.color = "blue";
+        statusEl.textContent = 'Saving to Google Sheets, then Odoo Knowledge...';
+        statusEl.style.color = 'blue';
         saveButton.disabled = true;
 
         try {
-            const response = await fetch('http://localhost:5000/save-finding', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    journeyId,
+            const response = await askBackend({
+                action: 'saveFinding',
+                body: {
+                    findingId: findingIdEl.value,
                     pageStep,
-                    scope,
                     patternCategory,
+                    severity,
                     rawObservation,
                     url: pageUrl,
                     imageBase64: imageData
-                })
+                }
             });
-
-            const data = await response.json();
+            const data = response.data || {};
             if (!response.ok || !data.success) throw new Error(data.error || 'Could not save this finding.');
             findingIdEl.value = data.findingId;
             screenshotFilenameEl.value = data.screenshotFilename;
-            statusEl.textContent = `✅ Saved ${data.findingId} to Google Sheets row ${data.row} and Odoo Knowledge.`;
+            if (data.partial) {
+                statusEl.textContent = data.warning;
+                statusEl.style.color = '#b54708';
+                return;
+            }
+            statusEl.textContent = `Saved ${data.findingId} to Google Sheets row ${data.row} and Odoo Knowledge.`;
             statusEl.style.color = 'green';
             setTimeout(closeModal, 4000);
         } catch (err) {
-            statusEl.textContent = `❌ ${err.message || 'Could not save this finding.'}`;
+            statusEl.textContent = err.message || 'Could not save this finding.';
             statusEl.style.color = 'red';
             saveButton.disabled = false;
         }
